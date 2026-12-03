@@ -57,12 +57,18 @@ def _accumulate(
     geom_body: wp.array[int],
     selected: wp.array[int],
     history: wp.array4d[float],
+    geom_kind: wp.array[int],
+    ground_only: bool,
 ):
     contact = wp.tid()
     if contact < nacon[0]:  # pyright: ignore[reportOperatorIssue]
         world = worlds[contact]
         for side in range(2):
             geom = geoms[contact][side]  # pyright: ignore[reportIndexIssue]
+            if geom >= 0 and ground_only:
+                other = geoms[contact][1 - side]
+                if other < 0 or geom_kind[geom] != 1 or geom_kind[other] != 2:
+                    geom = -1
             if geom >= 0:  # pyright: ignore[reportOperatorIssue]
                 body = selected[geom_body[geom]]
                 if body >= 0:  # pyright: ignore[reportOperatorIssue]
@@ -98,6 +104,8 @@ class MjwarpPhysicsStepTensorDataView(PhysicsStepTensorDataView):
         joint_names: Sequence[str],
         body_names: Sequence[str],
         history_length: int,
+        *,
+        ground_geom_names: Sequence[str] = (),
     ) -> None:
         self.joint_names = _binding_names("joint_names", joint_names)
         self.body_names = _binding_names("body_names", body_names)
@@ -131,6 +139,26 @@ class MjwarpPhysicsStepTensorDataView(PhysicsStepTensorDataView):
         self._geom_body = wp.array(
             backend._cpu_model.geom_bodyid, dtype=int, device=self._device
         )
+        ground_names = _binding_names("ground_geom_names", ground_geom_names)
+        self._ground_only = bool(ground_names)
+        model = backend._cpu_model
+        collision = (model.geom_contype != 0) | (model.geom_conaffinity != 0)
+        geom_kind = np.where(collision & (model.geom_bodyid != 0), 1, 0).astype(np.int32)
+        for name in ground_names:
+            index = backend._geom_ids.get(name)
+            if index is None or model.geom_bodyid[index] != 0 or not collision[index]:
+                raise ValueError(f"Ground geom {name!r} must be a collidable world geom")
+            geom_kind[index] = 2
+        self._geom_kind = wp.array(geom_kind, dtype=int, device=self._device)
+        if self._ground_only:
+            import torch
+
+            self._body_world_z = backend._torch_view(backend._device_data.xpos)[..., 2]
+            self._body_indices = torch.tensor(
+                [backend._body_ids[name] for name in self.body_names],
+                dtype=torch.int64,
+                device=self._body_world_z.device,
+            )
         self._before = wp.zeros((self._n, self._j), dtype=float, device=self._device)
         self._acc = wp.zeros((self._n, self._j), dtype=float, device=self._device)
         self._history = wp.zeros(
@@ -191,9 +219,16 @@ class MjwarpPhysicsStepTensorDataView(PhysicsStepTensorDataView):
                         self._geom_body,
                         self._selected,
                         self._history,
+                        self._geom_kind,
+                        self._ground_only,
                     ],
                     device=self._device,
                 )
+
+    @property
+    def body_height(self) -> Any:
+        self._backend._require_entity_healthy()
+        return self._body_world_z.index_select(1, self._body_indices)
 
     @property
     def joint_acceleration(self) -> Any:

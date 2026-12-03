@@ -2642,6 +2642,7 @@ class MjwarpBackend(SimBackend):
         body_names: Sequence[str] = (),
         history_length: int = 3,
         device: Any | None = None,
+        ground_geom_names: Sequence[str] = (),
     ) -> PhysicsStepTensorDataView:
         """Bind stable aliases sampled on the backend's native Warp stream."""
         import torch
@@ -2659,7 +2660,9 @@ class MjwarpBackend(SimBackend):
                     f"mjwarp physics-step tensor data must live on {reference.device}, "
                     f"requested {requested}"
                 )
-        view = MjwarpPhysicsStepTensorDataView(self, joint_names, body_names, history_length)
+        view = MjwarpPhysicsStepTensorDataView(
+            self, joint_names, body_names, history_length, ground_geom_names=ground_geom_names
+        )
         self._physics_step_tensor_views += (view,)
         return view
 
